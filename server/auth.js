@@ -32,10 +32,17 @@ const sqlDb = typeof db.prepare === 'function' ? db : db.db;
 const SMTP_EMAIL = config.SMTP_EMAIL;
 const SMTP_PASSWORD = String(config.SMTP_PASSWORD || '');
 
+// Gmail accepts mail on 587 (STARTTLS) and 465 (TLS from the start). The host (Hetzner) blocks outgoing 465,
+// which made every send fail with "Connection timeout", so 587 is the default. SMTP_PORT in .env overrides it.
+const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
 const mailTransporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: SMTP_PORT,
+    secure: SMTP_PORT === 465,          // 465 = TLS immediately; 587 = upgrade with STARTTLS
+    requireTLS: SMTP_PORT !== 465,      // never send the login unencrypted
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
     auth: {
         user: SMTP_EMAIL,
         pass: SMTP_PASSWORD.replace(/\s+/g, '')
