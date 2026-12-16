@@ -26,8 +26,11 @@
     // extra throwables this account may use (🍆 💦 pictures …): admins get all, others what an admin switched on.
     // Comes from /api/premium/me (premium.js) and live THROWABLES messages; the server checks every throw too.
     function extras() { return Array.isArray(window.__throwables) ? window.__throwables : []; }
-    var FREE_EMOTES = ['🦃', '🍗'];   // everyone can throw these (server/throwables.js FREE)
+    var FREE_EMOTES = ['🦃', '🍗', 'img:snowball', 'img:ginger'];   // everyone can throw these (server/throwables.js FREE)
     // how a throwable looks: emoji text, or a picture for "img:<name>" (public/img/throw/<name>.png)
+    // these also have a public/img/throw/<name>_hit.png shown when they land
+    var HIT_PICS = { snowball: 1, ginger: 1, ornament: 1, gift: 1, dondoda: 1 };
+    function hitPic(e) { var m = /^img:([a-z0-9_-]+)$/.exec(String(e || '')); return m && HIT_PICS[m[1]] === 1 ? 'img:' + m[1] + '_hit' : e; }
     function emoteHtml(e) {
         var m = /^img:([a-z0-9_-]+)$/.exec(String(e || ''));
         if (m) return '<img class="pc-img" src="/img/throw/' + m[1] + '.png" alt="" draggable="false">';
@@ -254,8 +257,9 @@
     function animateEmote(d) {
         var a = pointFor(d.from) || { x: window.innerWidth / 2, y: window.innerHeight };
         var b = pointFor(d.to); if (!b) return;
-        var e = document.createElement('div');
+        var e = document.createElement('div'), landed = hitPic(d.emote);
         e.className = 'pc-emote'; e.innerHTML = emoteHtml(d.emote);
+        if (landed !== d.emote) { new Image().src = '/img/throw/' + landed.slice(4) + '.png'; }   // ready before it lands
         document.body.appendChild(e);
         var mx = (a.x + b.x) / 2, my = Math.min(a.y, b.y) - 120;
         var kf = [];
@@ -265,8 +269,11 @@
         }
         var anim = e.animate ? e.animate(kf, { duration: 750, easing: 'ease-in', fill: 'forwards' }) : null;
         var land = function () {
+            // left/top, not transform: .pc-splat animates `scale`, which would multiply a translate and push the splat off the player
+            if (anim) anim.cancel();
+            e.style.transform = 'none'; e.style.left = (b.x - 20) + 'px'; e.style.top = (b.y - 20) + 'px';
+            if (landed !== d.emote) e.innerHTML = emoteHtml(landed);
             e.classList.add('pc-splat');
-            e.style.transform = 'translate(' + (b.x - 20) + 'px,' + (b.y - 20) + 'px)';
             if (b.el) { b.el.classList.remove('pc-hit'); void b.el.offsetWidth; b.el.classList.add('pc-hit'); setTimeout(function () { b.el && b.el.classList.remove('pc-hit'); }, 600); }
             setTimeout(function () { e.remove(); }, 900);
             if (isMe(d.to)) hitMyScreen(d);
@@ -282,7 +289,7 @@
         var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         var o = document.createElement('div');
         o.className = 'pc-hitme';
-        o.innerHTML = '<div class="pc-hitme-emote">' + emoteHtml(d.emote) + '</div><div class="pc-hitme-from">' +
+        o.innerHTML = '<div class="pc-hitme-emote">' + emoteHtml(hitPic(d.emote)) + '</div><div class="pc-hitme-from">' +
             String(d.from || '').replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }) + ' got you!</div>';
         document.body.appendChild(o);
         if (!reduce) { document.body.classList.remove('pc-shake'); void document.body.offsetWidth; document.body.classList.add('pc-shake'); }

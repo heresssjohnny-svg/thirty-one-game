@@ -13,11 +13,15 @@ const CATALOG = [
     { id: 'img:toy', label: 'Toy (picture)' },
     { id: 'img:baby', label: 'Baby (picture)' },
     { id: '🖕', label: 'Middle finger' },
-    { id: 'img:bye', label: 'Bye! (word)' }
+    { id: 'img:bye', label: 'Bye! (word)' },
+    { id: 'img:ornament', label: 'Christmas ornament (picture)' },
+    { id: 'img:gift', label: 'Bad present with coal (picture)' },
+    { id: 'img:dondoda', label: 'Don do da! (word)' }
 ];
 const IDS = CATALOG.map(c => c.id);
 // Throwables everyone at a table can use: no Premium, no grant, guests too.
-const FREE = ['🦃', '🍗'];
+// (Keep in step with FREE_EMOTES in public/js/premiumCelebrate.js.)
+const FREE = ['🦃', '🍗', 'img:snowball', 'img:ginger'];
 
 sql.exec(`CREATE TABLE IF NOT EXISTS user_throwables (
   user_id TEXT NOT NULL, emote TEXT NOT NULL, granted_by TEXT, created_at INTEGER NOT NULL,
