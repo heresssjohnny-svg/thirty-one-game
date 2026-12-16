@@ -24,6 +24,14 @@ function lobbyOf(lobbies, ws) {
 function send(ws, obj) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); } catch (e) {} }
 
 function handleEmoteMessage(ws, msg, lobbyManager) {
+    // Christmas: the player locks in which of the four they keep (server/throwables.js)
+    if (msg && msg.type === 'PICK_XMAS') {
+        const uid = ws && ws.userId;
+        if (!uid) return true;
+        throwables.pickXmas(uid, msg.picks);
+        throwables.notifyUser(uid);   // always answer with the saved state
+        return true;
+    }
     if (!msg || msg.type !== 'THROW_EMOTE') return false;
     const emote = String(msg.emote || '');
     const extra = throwables.IDS.includes(emote) || throwables.FREE.includes(emote);

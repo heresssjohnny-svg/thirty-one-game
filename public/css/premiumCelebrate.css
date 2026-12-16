@@ -78,3 +78,17 @@ body.pc-shake #game-view { animation: pc-screenshake .5s linear; }
 .pc-img { width: 1em; height: 1em; object-fit: contain; vertical-align: -0.12em; pointer-events: none; -webkit-user-drag: none; }
 .pc-hitme-emote .pc-img { width: 1em; height: 1em; }
 #pc-aim-banner .pc-img { width: 1.3em; height: 1.3em; }
+
+/* Christmas row in the throw menu: keep 2 of 4 */
+.pc-xm { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(167,139,250,.4); text-align: center; }
+.pc-xm-h { color: #fde68a; font-weight: 800; font-size: 0.78rem; margin-bottom: 4px; }
+.pc-xm-g { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+#pc-emote-pop .pc-xm-b { position: relative; font-size: 2.3rem; line-height: 1; padding: 6px 2px; border: 2px solid transparent; border-radius: 10px; }
+#pc-emote-pop .pc-xm-b[data-pc-xpick] { border-color: rgba(167,139,250,.5); }
+#pc-emote-pop .pc-xm-b[aria-pressed="true"] { border-color: #fbbf24; background: rgba(251,191,36,.2); }
+#pc-emote-pop .pc-xm-locked { cursor: default; }
+.pc-xm-locked .pc-img { filter: grayscale(1) brightness(.6); opacity: .55; }
+.pc-xm-locked i { position: absolute; right: 2px; bottom: 2px; font-size: 1.1rem; font-style: normal; }
+#pc-emote-pop .pc-xm-ok { width: 100%; margin-top: 8px; padding: 10px; border-radius: 10px; background: #fbbf24; color: #1b1238; font-weight: 800; font-size: 0.95rem; }
+#pc-emote-pop .pc-xm-ok:disabled { background: #4c3a86; color: #c4b5fd; cursor: default; }
+.pc-xm-n { color: #c4b5fd; font-size: 0.75rem; margin-top: 4px; }

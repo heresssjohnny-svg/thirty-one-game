@@ -53,6 +53,7 @@ function statusFor(userId) {
 const router = express.Router();
 // extra throwables this player may use (server/throwables.js: admins always, others when an admin grants them)
 function throwablesFor(userId) { try { return require('./throwables').allowedFor(userId); } catch (e) { return []; } }
+function xmasFor(userId) { try { return require('./throwables').xmasFor(userId); } catch (e) { return null; } }   // Christmas pick-2 state
 
 router.get('/premium/me', (req, res) => {
     const h = req.headers.authorization || '';
@@ -61,7 +62,7 @@ router.get('/premium/me', (req, res) => {
         const d = jwt.verify(h.slice(7), config.JWT_SECRET);
         const uid = d && (d.userId || d.id);
         try { require('./adminMetrics').touchActive(uid); } catch (e) {}
-        return res.json(Object.assign({}, statusFor(uid), { throwables: throwablesFor(uid) }));
+        return res.json(Object.assign({}, statusFor(uid), { throwables: throwablesFor(uid), xmas: xmasFor(uid) }));
     } catch (e) {
         return res.status(401).json({ error: 'Invalid session.' });
     }

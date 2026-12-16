@@ -26,7 +26,7 @@
     // extra throwables this account may use (🍆 💦 pictures …): admins get all, others what an admin switched on.
     // Comes from /api/premium/me (premium.js) and live THROWABLES messages; the server checks every throw too.
     function extras() { return Array.isArray(window.__throwables) ? window.__throwables : []; }
-    var FREE_EMOTES = ['🦃', '🍗', 'img:snowball', 'img:ginger'];   // everyone can throw these (server/throwables.js FREE)
+    var FREE_EMOTES = ['🦃', '🍗'];   // everyone can throw these (server/throwables.js FREE)
     // how a throwable looks: emoji text, or a picture for "img:<name>" (public/img/throw/<name>.png)
     // these also have a public/img/throw/<name>_hit.png shown when they land
     var HIT_PICS = { snowball: 1, ginger: 1, ornament: 1, gift: 1, dondoda: 1 };
@@ -325,16 +325,51 @@
         stopAim();
     }, true);
 
+    // ---------- Christmas: keep 2 of the 4, the others stay locked (server/throwables.js decides) ----------
+    function xmasState() { var x = window.__xmasThrow; return x && Array.isArray(x.ids) && x.ids.length ? x : null; }
+    function xmasIds() { var x = xmasState(); return x ? x.ids : []; }
+    function xmasHtml() {
+        var x = xmasState(); if (!x) return '';
+        var own = extras(), left = Number(x.left) || 0;
+        var locked = x.ids.some(function (e) { return own.indexOf(e) < 0; });
+        return '<div class="pc-xm"><div class="pc-xm-h">🎄 ' + (left ? 'Pick ' + left + ' to keep. The rest get locked.' : 'Christmas throwables') + '</div><div class="pc-xm-g">' +
+            x.ids.map(function (e) {
+                if (own.indexOf(e) >= 0) return '<button type="button" class="pc-xm-b" data-pc-emote="' + e + '">' + emoteHtml(e) + '</button>';
+                if (left) return '<button type="button" class="pc-xm-b" aria-pressed="false" data-pc-xpick="' + e + '">' + emoteHtml(e) + '</button>';
+                return '<button type="button" class="pc-xm-b pc-xm-locked" data-pc-xlocked="1" aria-label="Locked">' + emoteHtml(e) + '<i>🔒</i></button>';
+            }).join('') + '</div>' +
+            (left ? '<button type="button" class="pc-xm-ok" disabled>' + (left === 1 ? 'Keep this one' : 'Keep these ' + left) + '</button>' : (locked ? '<div class="pc-xm-n">Locked ones can be unlocked by an admin.</div>' : '')) + '</div>';
+    }
+    function xmasClick(ev, pop) {
+        var b = ev.target.closest && ev.target.closest('[data-pc-xpick],[data-pc-xlocked],.pc-xm-ok');
+        if (!b) return false;
+        ev.stopPropagation();
+        var x = xmasState(), left = x ? Number(x.left) || 0 : 0;
+        var on = function () { return Array.prototype.slice.call(pop.querySelectorAll('[data-pc-xpick][aria-pressed="true"]')); };
+        if (b.hasAttribute('data-pc-xpick')) {
+            if (b.getAttribute('aria-pressed') === 'true') b.setAttribute('aria-pressed', 'false');
+            else if (on().length < left) b.setAttribute('aria-pressed', 'true');
+            pop.querySelector('.pc-xm-ok').disabled = on().length !== left;
+        } else if (b.classList.contains('pc-xm-ok') && on().length === left && typeof window.sendSocket === 'function') {
+            b.disabled = true;
+            window.sendSocket({ type: 'PICK_XMAS', picks: on().map(function (p) { return p.getAttribute('data-pc-xpick'); }) });
+        }
+        return true;
+    }
+
     function openEmotePicker() {
         var pop = document.getElementById('pc-emote-pop');
         if (pop) { pop.remove(); return; }
         pop = document.createElement('div');
         pop.id = 'pc-emote-pop';
         var list = FREE_EMOTES.concat(prem() ? EMOTES : []).concat(extras());
+        var xm = xmasIds();
+        list = list.filter(function (e) { return xm.indexOf(e) < 0; });   // the Christmas ones get their own row
         pop.innerHTML = '<div class="pc-ep-h">🎯 Throw at a player</div><div class="pc-ep-g">' +
-            list.map(function (e) { return '<button type="button" data-pc-emote="' + e + '">' + emoteHtml(e) + '</button>'; }).join('') + '</div>';
+            list.map(function (e) { return '<button type="button" data-pc-emote="' + e + '">' + emoteHtml(e) + '</button>'; }).join('') + '</div>' + xmasHtml();
         document.body.appendChild(pop);
         pop.addEventListener('click', function (ev) {
+            if (xmasClick(ev, pop)) return;
             var b = ev.target.closest && ev.target.closest('[data-pc-emote]');
             if (!b) return;
             ev.stopPropagation();
@@ -369,7 +404,11 @@
         ws.addEventListener('message', function (ev) {
             var d; try { d = JSON.parse(ev.data); } catch (e) { return; }
             if (d && d.type === 'EMOTE_THROWN') { var s = snap(); if (!s || !d.code || s.code === d.code) animateEmote(d); }
-            if (d && d.type === 'THROWABLES' && Array.isArray(d.list)) { window.__throwables = d.list; var pop = document.getElementById('pc-emote-pop'); if (pop) pop.remove(); }
+            if (d && d.type === 'THROWABLES' && Array.isArray(d.list)) {
+                window.__throwables = d.list; if (d.xmas) window.__xmasThrow = d.xmas;
+                var pop = document.getElementById('pc-emote-pop');
+                if (pop) { pop.remove(); openEmotePicker(); }   // redraw the open menu
+            }
         });
     }
 
