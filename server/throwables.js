@@ -14,6 +14,8 @@ const CATALOG = [
     { id: 'img:baby', label: 'Baby (picture)' },
     { id: '🖕', label: 'Middle finger' },
     { id: 'img:bye', label: 'Bye! (word)' },
+    { id: 'img:snowball', label: 'Christmas snowball (picture)' },
+    { id: 'img:ginger', label: 'Gingerbread man (picture)' },
     { id: 'img:ornament', label: 'Christmas ornament (picture)' },
     { id: 'img:gift', label: 'Bad present with coal (picture)' },
     { id: 'img:dondoda', label: 'Don do da! (word)' }
@@ -21,7 +23,12 @@ const CATALOG = [
 const IDS = CATALOG.map(c => c.id);
 // Throwables everyone at a table can use: no Premium, no grant, guests too.
 // (Keep in step with FREE_EMOTES in public/js/premiumCelebrate.js.)
-const FREE = ['🦃', '🍗', 'img:snowball', 'img:ginger'];
+const FREE = ['🦃', '🍗'];
+// Christmas: every player (guests too) keeps XMAS_PICKS of these four; the others stay locked unless an admin grants them.
+// A pick is a normal grant row with granted_by = PICKED_BY, so unticking it in the admin panel gives that pick back.
+const XMAS = ['img:snowball', 'img:ginger', 'img:ornament', 'img:gift'];
+const XMAS_PICKS = 2;
+const PICKED_BY = 'xmas-pick';
 
 sql.exec(`CREATE TABLE IF NOT EXISTS user_throwables (
   user_id TEXT NOT NULL, emote TEXT NOT NULL, granted_by TEXT, created_at INTEGER NOT NULL,
@@ -45,19 +52,44 @@ function isAdminUser(userId) {
     try { const r = sql.prepare('SELECT is_admin FROM users WHERE id = ?').get(String(userId)); return !!(r && Number(r.is_admin) === 1); }
     catch (e) { return false; }
 }
+// guests can only hold their Christmas picks
 function grantsFor(userId) {
-    if (isGuest(userId)) return [];
+    if (!userId) return [];
+    if (isGuest(userId)) return pickedBy(userId);
     try { return sql.prepare('SELECT emote FROM user_throwables WHERE user_id = ?').all(String(userId)).map(r => r.emote).filter(e => IDS.includes(e)); }
     catch (e) { return []; }
 }
 // the catalog throwables this player may throw, in catalog order
 function allowedFor(userId) {
-    if (isGuest(userId)) return [];
     if (isAdminUser(userId)) return IDS.slice();
     const g = new Set(grantsFor(userId));
     return IDS.filter(id => g.has(id));
 }
 function canThrow(userId, emote) { return FREE.includes(emote) || (IDS.includes(emote) && allowedFor(userId).includes(emote)); }
+function pickedBy(userId) {
+    try { return sql.prepare('SELECT emote FROM user_throwables WHERE user_id = ? AND granted_by = ?').all(String(userId), PICKED_BY).map(r => r.emote).filter(e => XMAS.includes(e)); }
+    catch (e) { return []; }
+}
+// what the throw menu needs to draw the Christmas row: the four ids and how many this player may still pick
+function xmasFor(userId) {
+    if (!userId) return { ids: XMAS, left: 0 };
+    const have = allowedFor(userId);
+    const open = XMAS.filter(id => !have.includes(id)).length;
+    return { ids: XMAS, left: Math.max(0, Math.min(XMAS_PICKS - pickedBy(userId).length, open)) };
+}
+// the player locks in their picks (all the remaining ones at once); true when saved
+function pickXmas(userId, picks) {
+    if (!userId || !Array.isArray(picks) || picks.length > XMAS.length) return false;
+    const want = Array.from(new Set(picks.map(String)));
+    const have = allowedFor(userId);
+    const left = xmasFor(userId).left;
+    if (!left || want.length !== left || !want.every(id => XMAS.includes(id) && !have.includes(id))) return false;
+    const ins = sql.prepare('INSERT OR IGNORE INTO user_throwables (user_id, emote, granted_by, created_at) VALUES (?, ?, ?, ?)');
+    want.forEach(id => ins.run(String(userId), id, PICKED_BY, Date.now()));
+    return true;
+}
+// guest accounts are deleted after a few days; drop their picks too
+try { sql.prepare("DELETE FROM user_throwables WHERE user_id LIKE 'usr_guest_%' AND created_at < ?").run(Date.now() - 7 * 24 * 3600 * 1000); } catch (e) {}
 function setGrant(userId, emote, on, by) {
     if (!IDS.includes(emote)) throw new Error('Unknown throwable.');
     if (on) sql.prepare('INSERT OR IGNORE INTO user_throwables (user_id, emote, granted_by, created_at) VALUES (?, ?, ?, ?)').run(String(userId), emote, by || 'admin', Date.now());
@@ -73,9 +105,9 @@ function notifyUser(userId) {
     try {
         const wss = global.blitz31Wss;
         if (!wss || !wss.clients) return;
-        const body = JSON.stringify({ type: 'THROWABLES', list: allowedFor(userId) });
+        const body = JSON.stringify({ type: 'THROWABLES', list: allowedFor(userId), xmas: xmasFor(userId) });
         wss.clients.forEach(ws => { if (ws && ws.readyState === 1 && String(ws.userId) === String(userId)) { try { ws.send(body); } catch (e) {} } });
     } catch (e) {}
 }
 
-module.exports = { CATALOG, IDS, FREE, allowedFor, canThrow, setGrant, grantsFor, allGrants, notifyUser };
+module.exports = { CATALOG, IDS, FREE, XMAS, xmasFor, pickXmas, allowedFor, canThrow, setGrant, grantsFor, allGrants, notifyUser };

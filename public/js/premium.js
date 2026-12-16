@@ -168,7 +168,7 @@
     var lastTok = null;
     function refresh() {
         var t = token();
-        if (!t) { lastTok = null; window.__throwables = []; setStatus(false, false); return; }
+        if (!t) { lastTok = null; window.__throwables = []; window.__xmasThrow = null; setStatus(false, false); return; }
         if (t === lastTok && arguments[0] !== true) return;
         lastTok = t;
         fetch('/api/premium/me', { headers: { Authorization: 'Bearer ' + t } })
@@ -176,6 +176,7 @@
             .then(function (d) {
                 window.__premiumTrialEnds = d.trial && d.trialEndsAt ? Number(d.trialEndsAt) : null;
                 window.__throwables = Array.isArray(d.throwables) ? d.throwables : [];   // extra throwables (server/throwables.js)
+                window.__xmasThrow = d.xmas || null;   // Christmas: { ids, left } picks still to make
                 setStatus(!!d.premium, !!d.admin);
                 if (window.__premiumTrialEnds) {
                     // re-check right after the trial ends so everything locks without a reload
