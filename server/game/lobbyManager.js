@@ -859,7 +859,13 @@ function sendLifetimeLedger(ws) {
     }
 }
 
-function syncLifetimeLedgerBalances(lobby) {
+// Lifetime ledger activity log; loaded on use, it must never break a payout
+function logActivity(fn, ...args) {
+    try { require('../ledgerActivity')[fn](...args); } catch (e) { console.error('[LedgerActivity]', e.message); }
+}
+
+// quiet: don't write these changes to the activity log (the caller logs them itself, e.g. a transfer)
+function syncLifetimeLedgerBalances(lobby, quiet = false) {
     if (!lobby.persistedLifetimeLedger) {
         lobby.persistedLifetimeLedger = { main: {}, side: {}, loggedSide: {} };
     }
@@ -908,6 +914,7 @@ function syncLifetimeLedgerBalances(lobby) {
                     if (debtorId && creditorId && debtorId !== creditorId) {
                         db.recordLifetimeDebt(debtorId, creditorId, delta);
                         persisted[debtorName][creditorName] = totalDebt;
+                        if (!quiet) logActivity('debt', debtorId, creditorId, delta, categoryKey === 'side');
                     }
                 }
             }
@@ -982,7 +989,7 @@ function wagerOf(entry, lobby) {
     return (Number.isFinite(n) && n > 0) ? n : 5;
 }
 
-function recordSessionAndLifetimeDebt(lobby, ledger, debtorUsername, creditorUsername, amount, customHistoryText = null) {
+function recordSessionAndLifetimeDebt(lobby, ledger, debtorUsername, creditorUsername, amount, customHistoryText = null, activityKind = 'debt') {
     recordDebt(ledger, debtorUsername, creditorUsername, amount);
 
     if (!lobby.persistedLifetimeLedger) {
@@ -1015,6 +1022,9 @@ function recordSessionAndLifetimeDebt(lobby, ledger, debtorUsername, creditorUse
             db.recordLifetimeDebt(debtorId, creditorId, amount);
             lobby.persistedLifetimeLedger[cat][debtorUsername][creditorUsername] = 
                 (Number(lobby.persistedLifetimeLedger[cat][debtorUsername][creditorUsername]) || 0) + amount;
+            // a credit/payment is booked as creditor -> debtor, so the real debtor is the second name
+            if (activityKind === 'debt') logActivity('debt', debtorId, creditorId, amount, isSide);
+            else logActivity(activityKind, creditorId, debtorId, amount);
 
             const participants = [...lobby.players.map(pl => pl.id), ...lobby.spectators.map(sp => sp.idSocket)];
             participants.forEach(ws => {
@@ -1027,7 +1037,7 @@ function recordSessionAndLifetimeDebt(lobby, ledger, debtorUsername, creditorUse
     }
 }
 
-function applySessionCredit(lobby, creditorRaw, debtorRaw, amount) {
+function applySessionCredit(lobby, creditorRaw, debtorRaw, amount, activityKind = 'credit') {
     if (!lobby || !creditorRaw || !debtorRaw) return false;
 
     const creditorName = resolveCanonicalLobbyName(lobby, creditorRaw);
@@ -1064,7 +1074,7 @@ function applySessionCredit(lobby, creditorRaw, debtorRaw, amount) {
     const targetLedger = isBot ? lobby.botBetLedger : lobby.mainGameLedger;
 
     // Record offsetting entry (creditorName -> debtorName) so bilateral net balance decreases by creditAmt
-    recordSessionAndLifetimeDebt(lobby, targetLedger, creditorName, debtorName, creditAmt, historyMsg);
+    recordSessionAndLifetimeDebt(lobby, targetLedger, creditorName, debtorName, creditAmt, historyMsg, activityKind);
     return true;
 }
 

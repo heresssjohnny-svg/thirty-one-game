@@ -114,7 +114,8 @@ function owedNow(req, lobby) {
 }
 // A lifetime payment was applied: take it off the open tables' session balances too (lifetime is not touched
 // again: the same amount is booked as already persisted). Returns the tables that changed.
-function settleSessions(req, amount) {
+// Also used for both old debts of a lifetime transfer (transferred = true).
+function settleSessions(req, amount, transferred = false) {
     const { lobbies, addLedgerHistory } = require('./game/lobbyManager');
     const { recordDebt } = require('./game/ledger');
     const changed = [];
@@ -128,7 +129,9 @@ function settleSessions(req, amount) {
         recordDebt(lobby.mainGameLedger || (lobby.mainGameLedger = {}), s.creditorName, s.debtorName, amt);
         const saved = lobby.persistedLifetimeLedger || (lobby.persistedLifetimeLedger = { main: {}, side: {}, loggedSide: {} });
         recordDebt(saved.main || (saved.main = {}), s.creditorName, s.debtorName, amt);
-        addLedgerHistory(lobby, `✅ Paid: ${s.debtorName} paid ${s.creditorName} $${amt.toFixed(2)} (lifetime ledger)`, 'credit');
+        addLedgerHistory(lobby, transferred
+            ? `🔄 Transferred: $${amt.toFixed(2)} that ${s.debtorName} owed ${s.creditorName} moved in the lifetime ledger`
+            : `✅ Paid: ${s.debtorName} paid ${s.creditorName} $${amt.toFixed(2)} (lifetime ledger)`, transferred ? 'transfer' : 'credit');
         changed.push(lobby);
     });
     return changed;

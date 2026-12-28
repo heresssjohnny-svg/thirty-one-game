@@ -41,6 +41,8 @@ let activeWss = null;
 const pendingMarkPaidRequests = new Map();
 let paymentClaims = null;
 try { paymentClaims = require('../paymentClaims'); } catch (e) {}
+let ledgerActivity = null;
+try { ledgerActivity = require('../ledgerActivity'); } catch (e) {}
 
 // -------------------------------------------------------------
 // 0. IDENTITY, HANDLE & ACCOUNT LEDGER RESOLUTION HELPERS
@@ -1252,6 +1254,7 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
                 transferAmt = Math.round(Math.min(transferAmt, theyOweMe, iOweThem) * 100) / 100;
                 if (!(transferAmt > 0)) break;
 
+                if (typeof syncLifetimeLedgerBalances === 'function') syncLifetimeLedgerBalances(lobby);   // anything older first
                 recordDebt(lobby.mainGameLedger, myUsername, fromDebtor, transferAmt);
                 recordDebt(lobby.mainGameLedger, toCreditor, myUsername, transferAmt);
                 recordDebt(lobby.mainGameLedger, fromDebtor, toCreditor, transferAmt);
@@ -1265,7 +1268,10 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
                 }
 
                 if (typeof syncLifetimeLedgerBalances === 'function') {
-                    syncLifetimeLedgerBalances(lobby);
+                    syncLifetimeLedgerBalances(lobby, true);
+                }
+                if (ledgerActivity) {
+                    ledgerActivity.transfer(resolveUserId(lobby, myUsername), resolveUserId(lobby, fromDebtor), resolveUserId(lobby, toCreditor), transferAmt);
                 }
 
                 broadcastLobbyUpdate(lobby.code);
@@ -1291,6 +1297,15 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
                 dbModule.recordLifetimeDebt(myUid, fromDebtorId, transferAmt);
                 dbModule.recordLifetimeDebt(toCreditorId, myUid, transferAmt);
                 dbModule.recordLifetimeDebt(fromDebtorId, toCreditorId, transferAmt);
+                if (ledgerActivity) ledgerActivity.transfer(myUid, fromDebtorId, toCreditorId, transferAmt);
+                // tonight's session balances of the two old debts are settled as well, or they could be paid a second time
+                if (paymentClaims) {
+                    const tables = new Set([
+                        ...paymentClaims.settleSessions({ debtorId: fromDebtorId, creditorId: myUid }, transferAmt, true),
+                        ...paymentClaims.settleSessions({ debtorId: myUid, creditorId: toCreditorId }, transferAmt, true)
+                    ]);
+                    tables.forEach(l => broadcastLobbyUpdate(l.code));
+                }
 
                 if (typeof dbModule.getLifetimeBalances === 'function') {
                     const balances = dbModule.getLifetimeBalances(myUid);
@@ -1530,7 +1545,7 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
 
                 if (canonicalCreditor && typeof applySessionCredit === 'function') {
                     // applySessionCredit(lobby, creditor, debtor, amount) offsets session balance & syncs lifetime DB
-                    applySessionCredit(lobby, canonicalCreditor, req.debtorUsername, req.amount);
+                    applySessionCredit(lobby, canonicalCreditor, req.debtorUsername, req.amount, 'paid');
                 }
 
                 broadcastLobbyUpdate(lobby.code);
@@ -1556,6 +1571,7 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
 
                 if (dbModule && typeof dbModule.recordLifetimeDebt === 'function' && creditorUid && debtorUid && req.amount > 0) {
                     dbModule.recordLifetimeDebt(creditorUid, debtorUid, req.amount);
+                    if (ledgerActivity) ledgerActivity.paid(debtorUid, creditorUid, req.amount);
                     // the same money also counts for tonight's session balance at an open table
                     if (paymentClaims && req.scope === 'lifetime') {
                         paymentClaims.settleSessions(req, req.amount).forEach(l => broadcastLobbyUpdate(l.code));
