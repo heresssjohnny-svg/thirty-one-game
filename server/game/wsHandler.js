@@ -17,6 +17,7 @@ const {
     recordForfeitedPlayer,
     addLedgerHistory,
     applySessionCredit,
+    resolveUserId,
     resetLobbyToReadyRoom,
     checkNextHandReady,
     syncLifetimeLedgerBalances,
@@ -1327,10 +1328,10 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
         }
 
         case 'MARK_DEBT_PAID': {
-            const cleanAmount = Number(data.amount);
+            let cleanAmount = Number(data.amount);
             if (!cleanAmount || cleanAmount <= 0) break;
 
-            const scope = data.scope === 'lifetime' ? 'lifetime' : 'session';
+            let scope = data.scope === 'lifetime' ? 'lifetime' : 'session';
             let roomCode = (data.code || currentLobbyCode || ws.currentLobbyCode || '').trim().toUpperCase() || null;
             let lobby = roomCode ? lobbies[roomCode] : null;
 
@@ -1365,6 +1366,7 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
                 }
             }
 
+            if (!creditorId && lobby && creditorUsername) creditorId = resolveUserId(lobby, creditorUsername) || null;   // e.g. already left the table
             if (!creditorId && creditorUsername && dbModule && typeof dbModule.findUserByUsername === 'function') {
                 const cRow = dbModule.findUserByUsername(creditorUsername);
                 if (cRow && cRow.id && !String(cRow.id).startsWith('gst_')) creditorId = cRow.id;
@@ -1372,6 +1374,28 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
             if (!debtorId && debtorUsername && dbModule && typeof dbModule.findUserByUsername === 'function') {
                 const dRow = dbModule.findUserByUsername(debtorUsername);
                 if (dRow && dRow.id && !String(dRow.id).startsWith('gst_')) debtorId = dRow.id;
+            }
+
+            // One debt, one claim: refuse a second notice while the first is unanswered, and never claim more than is owed
+            if (scope === 'session' && !lobby) scope = 'lifetime';   // the table is gone, only the lifetime balance is left
+            const refuse = (message) => {
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: 'PAYMENT_CONFIRM_RESULT', confirmed: false, scope, creditorId, creditorUsername, message }));
+                }
+            };
+            if (paymentClaims && creditorId && debtorId) {
+                const open = paymentClaims.findOpen(debtorId, creditorId);
+                if (open) {
+                    refuse(`⏳ You already told ${creditorUsername || open.creditorUsername || 'them'} you paid $${open.amount.toFixed(2)}. Wait for their answer before sending another.`);
+                    break;
+                }
+                const owed = paymentClaims.owedNow({ scope, debtorId, debtorUsername, creditorId, creditorUsername }, lobby);
+                if (owed <= 0) {
+                    refuse(`✅ You don't owe ${creditorUsername || 'them'} anything here. This debt is already settled.`);
+                    break;
+                }
+                cleanAmount = Math.min(Math.round(cleanAmount * 100) / 100, owed);
+                if (cleanAmount <= 0) break;
             }
 
             const requestId = `mp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -1482,7 +1506,23 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
                 break;
             }
 
-            const lobby = (req.code && lobbies[req.code]) || (currentLobbyCode && lobbies[currentLobbyCode]) || null;
+            const lobby = (req.code && lobbies[req.code]) || null;
+
+            // Never take off more than is still owed (it may have been credited or transferred since the claim was sent).
+            // A session claim whose table has closed keeps the amount checked when it was sent.
+            if (paymentClaims && req.creditorId && req.debtorId && (req.scope !== 'session' || lobby)) {
+                req.amount = Math.min(req.amount, paymentClaims.owedNow(req, lobby));
+                if (req.amount <= 0) {
+                    const settled = { type: 'PAYMENT_CONFIRM_RESULT', requestId: req.requestId, confirmed: true, scope: req.scope,
+                        creditorId: req.creditorId, creditorUsername: req.creditorUsername,
+                        message: '✅ This debt was already settled. Nothing more was deducted.' };
+                    if (!debtorSockets.length) paymentClaims.notify(req.debtorId, settled, null);
+                    new Set([...creditorSockets, ...debtorSockets]).forEach(sock => {
+                        try { sock.send(JSON.stringify(settled)); } catch (e) {}
+                    });
+                    break;
+                }
+            }
 
             if (req.scope === 'session' && lobby) {
                 touchLobbyActivity(lobby, broadcastLobbyList);
@@ -1516,6 +1556,10 @@ function handleWebSocketMessage(ws, message, broadcastLobbyList) {
 
                 if (dbModule && typeof dbModule.recordLifetimeDebt === 'function' && creditorUid && debtorUid && req.amount > 0) {
                     dbModule.recordLifetimeDebt(creditorUid, debtorUid, req.amount);
+                    // the same money also counts for tonight's session balance at an open table
+                    if (paymentClaims && req.scope === 'lifetime') {
+                        paymentClaims.settleSessions(req, req.amount).forEach(l => broadcastLobbyUpdate(l.code));
+                    }
 
                     if (typeof dbModule.getLifetimeBalances === 'function') {
                         const cBalances = dbModule.getLifetimeBalances(creditorUid) || [];
