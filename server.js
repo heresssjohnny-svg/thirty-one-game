@@ -35,6 +35,7 @@ const { handleFlairMessage } = require('./server/flair');
 const { router: roundLogRouter, startRoundLog } = require('./server/roundLog');
 const { router: friendStatsRouter } = require('./server/friendStats');
 const { router: cuesRouter } = require('./server/cues');
+const ledgerActivity = require('./server/ledgerActivity');
 const { startPaymentClaims } = require('./server/paymentClaims');
 const { router: referralsRouter, startReferrals } = require('./server/referrals');
 const { router: safetyRouter } = require('./server/safety');
@@ -86,6 +87,8 @@ app.use('/api', friendStatsRouter);
 app.use('/api', cuesRouter);
 app.use('/api', referralsRouter);
 app.use('/api', safetyRouter);
+// /api/ledger/activity and /api/ledger/seen (server/ledgerActivity.js)
+app.use('/api', ledgerActivity.router);
 
 // Version of the game page, so open games can refresh themselves after a deploy (public/js/autoUpdate.js).
 // A hash of the page files; re-read at most every 15 s.
@@ -428,6 +431,7 @@ wss.on('connection', (ws, req) => {
 
             if (debtorId && creditorId && amount > 0 && db && typeof db.recordLifetimeDebt === 'function') {
                 db.recordLifetimeDebt(debtorId, creditorId, amount);
+                ledgerActivity.credit(creditorId, debtorId, amount);   // the sender gives the credit, the other player's debt goes down
 
                 const uid = (ws.user && (ws.user.id || ws.user.userId)) || ws.userId || debtorId;
                 const balances = db.getLifetimeBalances(uid);

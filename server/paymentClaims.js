@@ -3,7 +3,11 @@
 // socket of theirs (again every 45 s while it is unanswered, and right away when they come online), and sends
 // them one web push when the claim is new. RESPOND_MARK_PAID resolves it. The debtor is told the answer
 // (confirmed / denied) live, or the next time they come online, plus a push for a denial.
-// Claims older than 30 days expire. Exports { save, load, resolve, notify, startPaymentClaims }
+// Claims older than 30 days expire.
+// One debt can only be settled once: a debtor has at most one open claim per creditor (session and lifetime
+// together, they are the same money), a claim is capped at what is owed when it is sent (owedNow) and again
+// when it is confirmed, and a confirmed lifetime payment also settles the tables' session balance
+// (settleSessions), so the same debt can't be marked paid a second time from the other ledger.
 const db = require('./db');
 const sql = typeof db.prepare === 'function' ? db : db.db;
 
@@ -17,6 +21,13 @@ sql.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL, delivered INTEGER DEFAULT 0);
   CREATE INDEX IF NOT EXISTS idx_notices_user ON payment_notices(user_id, delivered);
 `);
+
+// Duplicates saved before the one-open-claim rule: keep the newest per debtor + creditor
+try {
+    sql.prepare(`UPDATE payment_claims SET status = 'duplicate', resolved_at = ? WHERE status = 'pending' AND debtor_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM payment_claims n WHERE n.status = 'pending' AND n.debtor_id = payment_claims.debtor_id
+                    AND n.creditor_id = payment_claims.creditor_id AND n.rowid > payment_claims.rowid)`).run(Date.now());
+} catch (e) { console.error('[Claims] duplicate cleanup failed:', e.message); }
 
 const REPROMPT_MS = 45 * 1000;
 const EXPIRE_MS = 30 * 24 * 3600 * 1000;
@@ -58,6 +69,74 @@ function resolve(id, confirmed) {
 function isResolved(id) {
     try { const r = sql.prepare('SELECT status FROM payment_claims WHERE id = ?').get(String(id)); return !!(r && r.status !== 'pending'); } catch (e) { return false; }
 }
+// the debtor's unanswered claim to this creditor, if any (either ledger)
+function findOpen(debtorId, creditorId) {
+    if (!debtorId || !creditorId) return null;
+    try {
+        const r = sql.prepare("SELECT * FROM payment_claims WHERE debtor_id = ? AND creditor_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
+            .get(String(debtorId), String(creditorId));
+        return r ? rowToReq(r) : null;
+    } catch (e) { return null; }
+}
+
+const cents = n => Math.round((Number(n) || 0) * 100) / 100;
+const lc = s => String(s || '').trim().toLowerCase();
+// Net session debt (match + side bets) at one table, with the names the table's ledger uses.
+// party = { id, name }: matched by account, or by handle when a ledger name has no account.
+function sessionOwed(lobby, debtor, creditor) {
+    const { resolveUserId } = require('./game/lobbyManager');
+    const is = (name, who) => {
+        const uid = who.id ? resolveUserId(lobby, name) : null;
+        return uid ? String(uid) === String(who.id) : !!who.name && lc(name) === lc(who.name);
+    };
+    const out = { amount: 0, debtorName: null, creditorName: null };
+    [lobby && lobby.mainGameLedger, lobby && lobby.sideBetLedger].forEach(L => {
+        for (const d in L || {}) for (const c in L[d]) {
+            const amt = Number(L[d][c]) || 0;
+            if (is(d, debtor) && is(c, creditor)) { out.amount += amt; out.debtorName = d; out.creditorName = c; }
+            else if (is(d, creditor) && is(c, debtor)) out.amount -= amt;
+        }
+    });
+    out.amount = Math.max(0, cents(out.amount));
+    return out;
+}
+function lifetimeOwed(debtorId, creditorId) {
+    if (!debtorId || !creditorId) return 0;
+    const r = sql.prepare('SELECT amount FROM lifetime_ledger WHERE debtor_id = ? AND creditor_id = ?').get(String(debtorId), String(creditorId));
+    return Math.max(0, cents(r && r.amount));
+}
+// What the debtor of a claim owes its creditor right now, in the ledger the claim is about
+function owedNow(req, lobby) {
+    if (req.scope === 'session' && lobby) {
+        return sessionOwed(lobby, { id: req.debtorId, name: req.debtorUsername }, { id: req.creditorId, name: req.creditorUsername }).amount;
+    }
+    return lifetimeOwed(req.debtorId, req.creditorId);
+}
+// A lifetime payment was applied: take it off the open tables' session balances too (lifetime is not touched
+// again: the same amount is booked as already persisted). Returns the tables that changed.
+// Also used for both old debts of a lifetime transfer (transferred = true).
+function settleSessions(req, amount, transferred = false) {
+    const { lobbies, addLedgerHistory } = require('./game/lobbyManager');
+    const { recordDebt } = require('./game/ledger');
+    const changed = [];
+    let left = cents(amount);
+    Object.values(lobbies).forEach(lobby => {
+        if (!lobby || left <= 0) return;
+        const s = sessionOwed(lobby, { id: req.debtorId }, { id: req.creditorId });
+        const amt = cents(Math.min(left, s.amount));
+        if (amt <= 0) return;
+        left = cents(left - amt);
+        recordDebt(lobby.mainGameLedger || (lobby.mainGameLedger = {}), s.creditorName, s.debtorName, amt);
+        const saved = lobby.persistedLifetimeLedger || (lobby.persistedLifetimeLedger = { main: {}, side: {}, loggedSide: {} });
+        recordDebt(saved.main || (saved.main = {}), s.creditorName, s.debtorName, amt);
+        addLedgerHistory(lobby, transferred
+            ? `🔄 Transferred: $${amt.toFixed(2)} that ${s.debtorName} owed ${s.creditorName} moved in the lifetime ledger`
+            : `✅ Paid: ${s.debtorName} paid ${s.creditorName} $${amt.toFixed(2)} (lifetime ledger)`, transferred ? 'transfer' : 'credit');
+        changed.push(lobby);
+    });
+    return changed;
+}
+
 // tell a user something now, or store it until they are online
 function notify(userId, payload, pushText) {
     if (!userId) return;
@@ -113,4 +192,4 @@ function startPaymentClaims() {
     console.log('[Claims] running');
 }
 
-module.exports = { save, load, resolve, isResolved, notify, startPaymentClaims, tick };
+module.exports = { save, load, findOpen, owedNow, settleSessions, resolve, isResolved, notify, startPaymentClaims, tick };

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'thirtyone-cache-v72';
+const CACHE_NAME = 'thirtyone-cache-v73';
 const ASSETS_TO_CACHE = [
     './',
     './index.html',
@@ -10,6 +10,7 @@ const ASSETS_TO_CACHE = [
     './js/celebration.js',
     './js/voice.js',
     './js/ledger.js',
+    './js/ledgerActivity.js',
     './js/network.js',
     './js/ui.js',
     './js/app.js',

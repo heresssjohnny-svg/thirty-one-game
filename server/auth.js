@@ -18,6 +18,7 @@ const WebSocket = require('ws');
 const db = require('./db');
 const config = require('./config');
 const { clientIp } = require('./guest');
+const ledgerActivity = require('./ledgerActivity');
 const { lobbies, broadcastLobbyUpdate, resetLobbyToReadyRoom } = require('./game/lobbyManager');
 
 // All credentials come from server/config.js (which reads .env / process.env)
@@ -556,6 +557,7 @@ router.post('/admin/balance', requireAdminAuth, (req, res) => {
             }
         }
 
+        ledgerActivity.admin(debtorId, creditorId);
         pushLiveLifetimeUpdate(debtorId);
         pushLiveLifetimeUpdate(creditorId);
 
@@ -568,7 +570,9 @@ router.post('/admin/balance', requireAdminAuth, (req, res) => {
 // 6D. Wipe All Lifetime Balances
 router.post('/admin/balance/wipe-all', requireAdminAuth, (req, res) => {
     try {
+        const logWipe = ledgerActivity.adminWipe();
         sqlDb.prepare(`DELETE FROM lifetime_ledger`).run();
+        logWipe();
         return res.json({ success: true });
     } catch (err) {
         return res.status(500).json({ error: err.message });
@@ -732,6 +736,7 @@ router.post('/admin/user/delete', requireAdminAuth, (req, res) => {
 
     try {
         sqlDb.prepare(`DELETE FROM lifetime_ledger WHERE debtor_id = ? OR creditor_id = ?`).run(userId, userId);
+        ledgerActivity.forget(userId);
         try { sqlDb.prepare('DELETE FROM user_cues WHERE user_id = ?').run(userId); scrubLiveCues(userId, ['knock', 'win']); } catch (e) {}
         sqlDb.prepare(`DELETE FROM users WHERE id = ?`).run(userId);
         return res.json({ success: true });
