@@ -251,16 +251,26 @@
 
         if (!identifier) return;
 
+        const originalText = submitBtn.innerText;
         submitBtn.disabled = true;
         submitBtn.innerText = "Submitting Request...";
 
         try {
             // Attempt dispatch to server auth endpoint if available
-            await fetch('/auth/request-delete', {
+            const res = await fetch('/auth/request-delete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ identifier, reason, timestamp: new Date().toISOString() })
             }).catch(() => null); // Gracefully handles servers without an automated route configured yet
+
+            // Too many requests: this one was not recorded, so say so instead of confirming it
+            if (res && res.status === 429) {
+                const data = await res.json().catch(() => ({}));
+                alert(data.error || 'Too many deletion requests. Please try again later.');
+                submitBtn.disabled = false;
+                submitBtn.innerText = originalText;
+                return;
+            }
 
             // Clear local cached credentials and tokens from storage
             localStorage.removeItem('p31_token');

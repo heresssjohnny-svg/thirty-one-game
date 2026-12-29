@@ -17,7 +17,8 @@ const nodemailer = require('nodemailer');
 const WebSocket = require('ws');
 const db = require('./db');
 const config = require('./config');
-const { clientIp } = require('./guest');
+const crypto = require('crypto');
+const limits = require('./authLimits');
 const ledgerActivity = require('./ledgerActivity');
 const { lobbies, broadcastLobbyUpdate, resetLobbyToReadyRoom } = require('./game/lobbyManager');
 
@@ -26,6 +27,10 @@ const JWT_SECRET = config.JWT_SECRET;
 
 // Helper to access raw better-sqlite3 instance safely
 const sqlDb = typeof db.prepare === 'function' ? db : db.db;
+
+// Form fields must be text. Anything else (an object, a number) counts as empty, because calling
+// .trim() on it inside an async route would throw and take the whole server down.
+const text = (v) => (typeof v === 'string' ? v : '');
 
 // -------------------------------------------------------------
 // EMAIL / SMTP CONFIGURATION
@@ -54,9 +59,14 @@ const mailTransporter = nodemailer.createTransport({
 // 1. REGISTRATION (WITH LINKED EMAIL)
 // -------------------------------------------------------------
 router.post('/register', async (req, res) => {
-    const { username, email, password } = req.body;
-    const cleanUser = (username || '').trim();
-    const cleanEmail = (email || '').trim().toLowerCase();
+    const username = text(req.body.username), email = text(req.body.email), password = text(req.body.password);
+    const cleanUser = username.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    const ip = limits.networkOf(req);
+    const wait = limits.waitFor(['registerTryPerIp', ip], ['registerDonePerIp', ip]);
+    if (wait) return limits.tooMany(res, wait, 'Too many sign-ups from this network.');
+    limits.hit(['registerTryPerIp', ip]);
 
     if (!cleanUser || !password || password.length < 6) {
         return res.status(400).json({ error: 'Username required, and password must be at least 6 characters.' });
@@ -86,6 +96,7 @@ router.post('/register', async (req, res) => {
             INSERT INTO users (id, provider, provider_id, username, email, password_hash, created_at)
             VALUES (?, 'local', ?, ?, ?, ?, datetime('now'))
         `).run(userId, providerId, cleanUser, cleanEmail, passwordHash);
+        limits.hit(['registerDonePerIp', ip]);
         try { require('./referrals').attach(userId, req.body && req.body.ref); } catch (e) {}
 
         const token = jwt.sign(
@@ -108,8 +119,9 @@ router.post('/register', async (req, res) => {
 // 2. LOGIN (SUPPORTS USERNAME OR EMAIL + REMEMBER ME)
 // -------------------------------------------------------------
 router.post('/login', async (req, res) => {
-    const { username, password, rememberMe } = req.body;
-    const identifier = (username || '').trim();
+    const { rememberMe } = req.body;
+    const identifier = text(req.body.username).trim();
+    const password = text(req.body.password);
 
     if (!identifier || !password) {
         return res.status(400).json({ error: 'Please enter your username/email and password.' });
@@ -118,6 +130,15 @@ router.post('/login', async (req, res) => {
     const user = typeof db.findUserByIdentifier === 'function'
         ? db.findUserByIdentifier(identifier)
         : db.findUserByUsername(identifier);
+
+    // Each try is counted before the slow password check and given back when the password is right,
+    // so many tries sent at the same moment can't slip past the limit.
+    const ip = limits.networkOf(req);
+    const account = user ? user.id : 'none:' + identifier.toLowerCase().slice(0, 254);
+    const tries = [['loginFailPerAccountIp', account + '|' + ip], ['loginFailPerIp', ip], ['loginFailPerAccount', account]];
+    const wait = limits.waitFor(...tries);
+    if (wait) return limits.tooMany(res, wait, 'Too many sign-in tries.');
+    limits.hit(...tries);
 
     if (!user || !user.password_hash) {
         return res.status(401).json({ error: 'Invalid username/email or password.' });
@@ -128,6 +149,8 @@ router.post('/login', async (req, res) => {
         if (!valid) {
             return res.status(401).json({ error: 'Invalid username/email or password.' });
         }
+        limits.clear(tries[0]);
+        limits.unhit(tries[1], tries[2]);
 
         const tokenDuration = rememberMe ? '30d' : '1d';
         const token = jwt.sign(
@@ -150,24 +173,34 @@ router.post('/login', async (req, res) => {
 // 3. PASSWORD RECOVERY: REQUEST RESET CODE (WITH EMAIL SENDER)
 // -------------------------------------------------------------
 router.post('/forgot-password', async (req, res) => {
-    const { identifier } = req.body;
+    const identifier = text(req.body.identifier).trim();
     if (!identifier) {
         return res.status(400).json({ error: 'Please enter your username or registered email.' });
     }
 
     const user = typeof db.findUserByIdentifier === 'function'
-        ? db.findUserByIdentifier(identifier.trim())
-        : db.findUserByUsername(identifier.trim());
+        ? db.findUserByIdentifier(identifier)
+        : db.findUserByUsername(identifier);
+
+    // Counted the same way whether or not the account exists, so the limit doesn't reveal which do
+    const ip = limits.networkOf(req);
+    const account = user ? user.id : 'none:' + identifier.toLowerCase().slice(0, 254);
+    const wait = limits.waitFor(['recoverPerAccount', account], ['recoverPerIp', ip], ['recoverAll', 'all']);
+    if (wait) return limits.tooMany(res, wait, 'Too many recovery codes requested.');
+    limits.hit(['recoverPerAccount', account], ['recoverPerIp', ip]);
 
     if (!user) {
         return res.json({ message: 'If an account exists with that identifier, a recovery code has been sent to the registered email.' });
     }
 
-    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    limits.hit(['recoverAll', 'all']);
+
+    const resetCode = crypto.randomInt(100000, 1000000).toString();
     const expiry = Date.now() + 15 * 60 * 1000;
 
     if (typeof db.setResetToken === 'function') {
         db.setResetToken(user.id, resetCode, expiry);
+        limits.newCode(user.id);
     }
 
     console.log(`\n======================================================`);
@@ -214,7 +247,9 @@ router.post('/forgot-password', async (req, res) => {
 // 4. PASSWORD RECOVERY: VERIFY CODE & SET NEW PASSWORD
 // -------------------------------------------------------------
 router.post('/reset-password', async (req, res) => {
-    const { identifier, code, newPassword } = req.body;
+    const identifier = text(req.body.identifier).trim();
+    const code = text(req.body.code).trim();
+    const newPassword = text(req.body.newPassword);
 
     if (!identifier || !code || !newPassword) {
         return res.status(400).json({ error: 'All fields (account, code, and new password) are required.' });
@@ -224,16 +259,24 @@ router.post('/reset-password', async (req, res) => {
         return res.status(400).json({ error: 'New password must be at least 6 characters.' });
     }
 
+    const ip = limits.networkOf(req);
+    const wait = limits.waitFor(['resetFailPerIp', ip]);
+    if (wait) return limits.tooMany(res, wait, 'Too many wrong recovery codes.');
+
     const user = typeof db.findUserByIdentifier === 'function'
-        ? db.findUserByIdentifier(identifier.trim())
-        : db.findUserByUsername(identifier.trim());
+        ? db.findUserByIdentifier(identifier)
+        : db.findUserByUsername(identifier);
 
     if (!user) {
+        limits.hit(['resetFailPerIp', ip]);
         return res.status(404).json({ error: 'Account not found.' });
     }
 
-    const isValid = typeof db.verifyResetToken === 'function' && db.verifyResetToken(user.id, code.trim());
+    const isValid = typeof db.verifyResetToken === 'function' && db.verifyResetToken(user.id, code);
     if (!isValid) {
+        limits.hit(['resetFailPerIp', ip]);
+        // Five wrong guesses cancel the emailed code, so it can't be found by trying them all
+        if (user.reset_token && limits.wrongCode(user.id)) db.setResetToken(user.id, null, null);
         return res.status(400).json({ error: 'Invalid or expired recovery code. Please request a new one.' });
     }
 
@@ -280,12 +323,17 @@ router.get('/me', (req, res) => {
 // Deliberately does NOT delete immediately: the page is unauthenticated, so an
 // identifier alone must never be enough to wipe someone else's account.
 router.post('/request-delete', async (req, res) => {
-    const identifier = String(req.body?.identifier || '').trim();
-    const reason = String(req.body?.reason || '').trim().slice(0, 1000);
+    const identifier = text(req.body?.identifier).trim().slice(0, 254);
+    const reason = text(req.body?.reason).trim().slice(0, 1000);
 
     if (!identifier) {
         return res.status(400).json({ error: 'Username or email is required.' });
     }
+
+    const ip = limits.networkOf(req);
+    const wait = limits.waitFor(['deleteAskPerIp', ip], ['deleteAskAll', 'all']);
+    if (wait) return limits.tooMany(res, wait, 'Too many deletion requests.');
+    limits.hit(['deleteAskPerIp', ip], ['deleteAskAll', 'all']);
 
     const user = typeof db.findUserByIdentifier === 'function'
         ? db.findUserByIdentifier(identifier)
@@ -407,7 +455,7 @@ router.get('/admin/metrics', requireAdminAuth, (req, res) => {
 
 router.post('/admin/login', async (req, res) => {
     const { username, password } = req.body || {};
-    const ip = clientIp(req); // behind Caddy req.ip is always 127.0.0.1
+    const ip = limits.networkOf(req); // behind Caddy req.ip is always 127.0.0.1
     const now = Date.now();
 
     let rec = adminLoginFails.get(ip);
