@@ -23,6 +23,15 @@ function getActiveParticipants(lobby) {
     return lobby.players.filter(p => !p.eliminated);
 }
 
+// Move turnIndex forward to a player who is still in. Stops after one lap: when everyone left at the table is
+// out (the winner leaves during the 6 s after a match), an open-ended loop here froze the whole server.
+function skipEliminatedTurns(lobby) {
+    const n = lobby.players.length;
+    for (let i = 0; i < n && lobby.players[lobby.turnIndex] && lobby.players[lobby.turnIndex].eliminated; i++) {
+        lobby.turnIndex = (lobby.turnIndex + 1) % n;
+    }
+}
+
 function findOpenSeat(lobby) {
     const occ = lobby.players.map(p => p.seat);
     for (let i = 0; i < 6; i++) {
@@ -1577,9 +1586,7 @@ function handleAdminKickPlayer(lobby, hostWs, targetUsername, broadcastLobbyList
                 resetLobbyToReadyRoom(lobby, `${kickedName} was kicked. Returning to waiting room.`, broadcastLobbyList);
             }
         } else {
-            while (lobby.players[lobby.turnIndex] && lobby.players[lobby.turnIndex].eliminated) {
-                lobby.turnIndex = (lobby.turnIndex + 1) % lobby.players.length;
-            }
+            skipEliminatedTurns(lobby);
             establishDealer(lobby);
             broadcastLobbyUpdate(lobby.code);
             if (wasCurrentTurnPlayer || lobby.gameState === 'dealerDraw' || lobby.gameState === 'tieBreaker') {
@@ -1759,9 +1766,7 @@ function startRound(lobby) {
     lobby.lastDiscardDonor = lobby.players[lobby.dealerIndex]?.username || null;
 
     lobby.turnIndex = (lobby.dealerIndex + 1) % lobby.players.length;
-    while (lobby.players[lobby.turnIndex].eliminated) {
-        lobby.turnIndex = (lobby.turnIndex + 1) % lobby.players.length;
-    }
+    skipEliminatedTurns(lobby);
 
     // Open the shuffle & deal window. Clients animate the shuffle/deal until
     // dealingUntil; the server refuses turn actions and holds the turn timer
@@ -3040,9 +3045,7 @@ function leaveLobby(ws, code, broadcastLobbyList) {
         if (lobby.turnIndex >= lobby.players.length) {
             lobby.turnIndex = 0;
         }
-        while (lobby.players[lobby.turnIndex] && lobby.players[lobby.turnIndex].eliminated) {
-            lobby.turnIndex = (lobby.turnIndex + 1) % lobby.players.length;
-        }
+        skipEliminatedTurns(lobby);
         establishDealer(lobby);
         syncBotReadiness(lobby);
         broadcastLobbyUpdate(code);
