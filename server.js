@@ -24,7 +24,8 @@ const {
 } = require('./server/game/lobbyManager');
 const { guardIncoming } = require('./server/game/antiCheat');
 const lobbyManager = require('./server/game/lobbyManager');
-const { startLobbyPersistence } = require('./server/game/persistence');
+const { startLobbyPersistence, serialize, STATE_FILE } = require('./server/game/persistence');
+const { startFreezeWatchdog } = require('./server/freezeWatchdog');
 const { handleWagerMessage } = require('./server/game/wagerModes');
 const { handleDealSkipMessage } = require('./server/game/dealSkip');
 const { handleMuckMessage } = require('./server/game/muck');
@@ -576,6 +577,10 @@ const PORT = config.PORT;
 server.listen(PORT, () => {
     console.log(`[Blitz 31] HTTP & WebSocket Server running on port ${PORT}`);
 });
+
+// Restart by itself if the game ever freezes (see freezeWatchdog.js). Goes before the restore, so a saved table
+// that freezes the game is caught too.
+startFreezeWatchdog({ stateFile: STATE_FILE, getTables: () => serialize(lobbies) });
 
 // Keep tables alive across restarts/deploys: restore the last snapshot now,
 // then save every couple of seconds and on SIGINT/SIGTERM (see persistence.js)
